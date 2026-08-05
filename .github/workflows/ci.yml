@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"  # nooa requires >=3.12
+      - name: Install dev dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: ruff check .
+      - name: Test everything, including the NOOA agent itself
+        # get_llm_client() only builds routing config -- it makes no network
+        # call, so importing/constructing the real Agent class needs no
+        # credentials. tests/test_ecommerce_product_research_agent.py
+        # exercises it directly with nooa.unifiedllm.fake.FakeLLMClient.
+        run: pytest tests/ -v
