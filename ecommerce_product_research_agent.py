@@ -4,20 +4,22 @@ E-commerce Product Research Agent (NVIDIA NOOA).
 Grounding stance (read before wiring this to a real data source):
 This agent must never present demand, sales, or ranking numbers pulled from
 memorized/training knowledge as current fact. Every "Pursue" or "Watch"
-recommendation requires at least one cited source in data_sources (see
-ProductResearch.data_sources and Agent.register_research). Sourcing demand
-signals still requires a real data feed -- see search_market_signals() below.
+recommendation requires at least one cited source in data_sources -- enforced
+at the schema level (see ProductResearch._require_sources_for_actionable_calls,
+which the framework auto-retries on) and again deterministically in
+Agent.register_research as defense in depth. Sourcing demand signals still
+requires a real data feed -- see search_market_signals() below.
 """
 
 import json
 import uuid
-from datetime import datetime, timezone
-from typing import Literal, Optional
-
-from pydantic import BaseModel, Field
+from datetime import UTC, datetime
+from typing import Any, Literal
 
 from nooa import Agent
+from nooa.errors import NemoOOAgentsError
 from nooa.unifiedllm.registry import get_llm_client
+from pydantic import BaseModel, Field, model_validator
 
 # --- Data contracts ---
 
@@ -33,7 +35,7 @@ class ProductResearch(BaseModel):
             "Where demand_signals / cost / price claims came from (e.g. "
             "'Amazon best-sellers rank #234 in Kitchen, retrieved 2026-08-05', "
             "'Google Trends 12mo, retrieved 2026-08-05'). Required for a "
-            "Pursue or Watch recommendation -- see register_research()."
+            "Pursue or Watch recommendation."
         ),
     )
     competition_level: Literal["Low", "Medium", "High"]
@@ -42,18 +44,32 @@ class ProductResearch(BaseModel):
     rough_margin_potential: str
     main_risks: str
     recommendation: Literal["Pursue", "Watch", "Avoid"]
-    positioning_angle: Optional[str] = None
+    positioning_angle: str | None = None
     confidence: float = Field(ge=0.0, le=1.0)
-    researched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    requires_human_review: bool = True
+    researched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @model_validator(mode="after")
+    def _require_sources_for_actionable_calls(self) -> "ProductResearch":
+        """Schema-level version of the no-invented-numbers rule: a Pursue or
+        Watch with no cited source fails validation, which the framework's
+        PREDICT strategy automatically retries (with the error fed back to
+        the model) before this object is ever returned to calling code."""
+        if self.recommendation in ("Pursue", "Watch") and not self.data_sources:
+            raise ValueError(
+                f"recommendation={self.recommendation!r} requires at least one "
+                "data_sources citation -- ground the claim or downgrade to 'Avoid'."
+            )
+        return self
 
 
 class ResearchOutcome(BaseModel):
     research_id: str  # ProductResearch.id this outcome is reporting on
     product_idea: str  # human-readable convenience only; not used for lookups
     was_pursued: bool
-    actual_result: Optional[str] = None  # e.g. "launched", "profitable", "failed", "ignored"
-    notes: Optional[str] = None
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    actual_result: str | None = None  # e.g. "launched", "profitable", "failed", "ignored"
+    notes: str | None = None
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class NicheMetrics(BaseModel):
@@ -73,6 +89,7 @@ class DailyResearchReport(BaseModel):
     pursue_count: int
     watch_count: int
     avoid_count: int
+    skipped_count: int
     hit_rate: float
     sample_size: int
 
@@ -90,8 +107,8 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
     - Never invent or estimate demand, sales, or ranking numbers from memory.
       Ground every demand_signals claim in self.search_market_signals(query)
       and list what you used in data_sources. A "Pursue" or "Watch" call
-      without at least one cited data source is not decision-ready -- it's
-      a guess wearing a confidence score.
+      without at least one cited data source will fail validation -- it's
+      a guess wearing a confidence score, not decision-ready research.
     - Say so explicitly when data is weak or unavailable rather than filling
       the gap with a plausible-sounding number. Prefer "Avoid" or a low
       confidence score over a confident guess.
@@ -100,14 +117,26 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
     - Continuously improve using recorded outcomes (record_outcome), not
       vibes -- winning_patterns and losing_patterns for the current focus
       are maintained deterministically from actual results, not re-guessed.
+    - Every recommendation is a DRAFT for human review (requires_human_review)
+      -- you inform a decision, you never make a purchasing commitment.
     """
 
     target_marketplace: str = "Amazon"  # or Shopify, Etsy, general, etc.
     target_niche: str = ""
     max_research_per_call: int = 10  # cost/rate guardrail for find_opportunities()
 
-    research_history: dict[str, ProductResearch] = Field(default_factory=dict)
-    metrics_by_focus: dict[str, NicheMetrics] = Field(default_factory=dict)
+    research_history: dict[str, ProductResearch]
+    metrics_by_focus: dict[str, NicheMetrics]
+
+    def __init__(self, **kwargs: Any) -> None:
+        """NOOA does not give per-instance copies of mutable class-level
+        defaults (dict/list) -- a bare `= {}` would be shared across every
+        instance of this class, and pydantic's `Field(default_factory=...)`
+        is inert outside an actual pydantic model. Dicts are initialized
+        explicitly here instead, so each agent instance gets its own."""
+        super().__init__(**kwargs)
+        self.research_history = {}
+        self.metrics_by_focus = {}
 
     # --- Deterministic helpers ---
 
@@ -135,9 +164,11 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
         )
 
     def register_research(self, research: ProductResearch) -> ProductResearch:
-        """Deterministically store a research result and enforce the
-        no-invented-numbers rule: Pursue/Watch calls need at least one cited
-        data source, not just a docstring promise."""
+        """Deterministically store a research result. The no-invented-numbers
+        rule is already enforced at the schema level (see
+        ProductResearch._require_sources_for_actionable_calls); this re-checks
+        it as defense in depth for objects that reach this method some other
+        way (e.g. constructed directly in a test)."""
         if research.recommendation in ("Pursue", "Watch") and not research.data_sources:
             raise ValueError(
                 f"Refusing to register a '{research.recommendation}' recommendation "
@@ -258,10 +289,20 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
     async def find_opportunities(self, count: int = 3) -> list[ProductResearch]:
         """Deterministic orchestrator: research up to `count` candidates
         (capped at max_research_per_call so a bad call can't burn unbounded
-        LLM spend), registering each one. Quality over quantity is enforced
-        by register_research, not left to the model to remember."""
+        LLM spend), registering each one. Makes exactly `count` attempts, not
+        `count` successes -- if a candidate can't be grounded even after the
+        framework's built-in validation retries, it's skipped and logged
+        rather than aborting the whole batch, so one bad candidate doesn't
+        cost you the good ones already found."""
         count = max(1, min(count, self.max_research_per_call))
-        return [await self.generate_research() for _ in range(count)]
+        results: list[ProductResearch] = []
+        self._last_find_opportunities_skipped = 0
+        for _ in range(count):
+            try:
+                results.append(await self.generate_research())
+            except (NemoOOAgentsError, ValueError):
+                self._last_find_opportunities_skipped += 1
+        return results
 
     async def reflect_and_improve(self) -> str:
         """
@@ -280,6 +321,7 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
         parsing prose."""
         reflection = await self.reflect_and_improve()
         opportunities = await self.find_opportunities()
+        skipped = getattr(self, "_last_find_opportunities_skipped", 0)
 
         counts = {"Pursue": 0, "Watch": 0, "Avoid": 0}
         for research in opportunities:
@@ -292,6 +334,7 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
             pursue_count=counts["Pursue"],
             watch_count=counts["Watch"],
             avoid_count=counts["Avoid"],
+            skipped_count=skipped,
             hit_rate=self.get_recent_accuracy(),
             sample_size=len(self._current_metrics().outcome_history[-15:]),
         )

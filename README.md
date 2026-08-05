@@ -7,9 +7,14 @@ agent that researches e-commerce product opportunities (marketplace demand,
 competition, cost/margin) for one marketplace and niche at a time.
 
 Every "Pursue" or "Watch" recommendation must cite at least one data source
-in `ProductResearch.data_sources` — `Agent.register_research()` refuses to
-store one that doesn't, so an ungrounded guess can't slip through as
-decision-ready research (see `Agent.search_market_signals`).
+in `ProductResearch.data_sources`. This is enforced at the schema level (a
+`model_validator` on `ProductResearch`), not just in `register_research()`
+as a runtime check — NOOA's PREDICT strategy automatically retries a draft
+that fails this, with the error fed back to the model, instead of the
+mistake only surfacing after generation already "succeeded." `register_research()`
+re-checks it as defense in depth for objects that reach it some other way.
+
+**Requires Python >=3.12** — that's what `nooa` itself requires.
 
 Before running it for real:
 
@@ -37,3 +42,18 @@ async def main():
 
 asyncio.run(main())
 ```
+
+### Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest tests/ -v
+```
+
+CI (`.github/workflows/ci.yml`) runs lint + the full test suite on every
+push/PR, including `tests/test_ecommerce_product_research_agent.py`, which
+exercises the real `EcommerceProductResearchAgent` NOOA class end to end
+using `nooa.unifiedllm.fake.FakeLLMClient` — constructing it needs no
+network access or model credentials (`get_llm_client()` only builds routing
+config), so there's no reason to skip testing it for real.
