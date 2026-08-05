@@ -1,0 +1,2 @@
+nooa
+pydantic>=2

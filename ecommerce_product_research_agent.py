@@ -1,0 +1,297 @@
+"""
+E-commerce Product Research Agent (NVIDIA NOOA).
+
+Grounding stance (read before wiring this to a real data source):
+This agent must never present demand, sales, or ranking numbers pulled from
+memorized/training knowledge as current fact. Every "Pursue" or "Watch"
+recommendation requires at least one cited source in data_sources (see
+ProductResearch.data_sources and Agent.register_research). Sourcing demand
+signals still requires a real data feed -- see search_market_signals() below.
+"""
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from nooa import Agent
+from nooa.unifiedllm.registry import get_llm_client
+
+# --- Data contracts ---
+
+
+class ProductResearch(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    product_idea: str
+    category: str
+    demand_signals: str
+    data_sources: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Where demand_signals / cost / price claims came from (e.g. "
+            "'Amazon best-sellers rank #234 in Kitchen, retrieved 2026-08-05', "
+            "'Google Trends 12mo, retrieved 2026-08-05'). Required for a "
+            "Pursue or Watch recommendation -- see register_research()."
+        ),
+    )
+    competition_level: Literal["Low", "Medium", "High"]
+    estimated_cost_range: str
+    realistic_selling_price_range: str
+    rough_margin_potential: str
+    main_risks: str
+    recommendation: Literal["Pursue", "Watch", "Avoid"]
+    positioning_angle: Optional[str] = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    researched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class ResearchOutcome(BaseModel):
+    research_id: str  # ProductResearch.id this outcome is reporting on
+    product_idea: str  # human-readable convenience only; not used for lookups
+    was_pursued: bool
+    actual_result: Optional[str] = None  # e.g. "launched", "profitable", "failed", "ignored"
+    notes: Optional[str] = None
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class NicheMetrics(BaseModel):
+    """Learning state scoped to one (marketplace, niche) focus, so a pattern
+    that wins in one market doesn't get assumed to transfer to an unrelated one."""
+
+    outcome_history: list[ResearchOutcome] = Field(default_factory=list)
+    winning_patterns: list[str] = Field(default_factory=list)
+    losing_patterns: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class DailyResearchReport(BaseModel):
+    focus: str
+    reflection: str
+    research_ids: list[str]
+    pursue_count: int
+    watch_count: int
+    avoid_count: int
+    hit_rate: float
+    sample_size: int
+
+
+llm = get_llm_client("claude-haiku-4-5")  # swap for whatever tier fits your research depth/budget
+
+
+class EcommerceProductResearchAgent(Agent, llm=llm):
+    """
+    You are an E-commerce Product Research Agent built on NVIDIA NOOA.
+    Your only job is to find products with real demand and workable margins,
+    then deliver clear, decision-ready research.
+
+    Hard rules, non-negotiable:
+    - Never invent or estimate demand, sales, or ranking numbers from memory.
+      Ground every demand_signals claim in self.search_market_signals(query)
+      and list what you used in data_sources. A "Pursue" or "Watch" call
+      without at least one cited data source is not decision-ready -- it's
+      a guess wearing a confidence score.
+    - Say so explicitly when data is weak or unavailable rather than filling
+      the gap with a plausible-sounding number. Prefer "Avoid" or a low
+      confidence score over a confident guess.
+    - Prefer practical, sourceable products over pure hype.
+    - Focus on exactly one marketplace and one niche at a time.
+    - Continuously improve using recorded outcomes (record_outcome), not
+      vibes -- winning_patterns and losing_patterns for the current focus
+      are maintained deterministically from actual results, not re-guessed.
+    """
+
+    target_marketplace: str = "Amazon"  # or Shopify, Etsy, general, etc.
+    target_niche: str = ""
+    max_research_per_call: int = 10  # cost/rate guardrail for find_opportunities()
+
+    research_history: dict[str, ProductResearch] = Field(default_factory=dict)
+    metrics_by_focus: dict[str, NicheMetrics] = Field(default_factory=dict)
+
+    # --- Deterministic helpers ---
+
+    def _focus_key(self) -> str:
+        return f"{self.target_marketplace.strip().lower()}|{self.target_niche.strip().lower()}"
+
+    def _current_metrics(self) -> NicheMetrics:
+        key = self._focus_key()
+        if key not in self.metrics_by_focus:
+            self.metrics_by_focus[key] = NicheMetrics()
+        return self.metrics_by_focus[key]
+
+    def search_market_signals(self, query: str) -> list[dict]:
+        """
+        Grounding hook for research_product()/find_opportunities(). Wire this
+        to a real data source before running this agent for real -- a
+        marketplace search/best-sellers API, a licensed keyword/trends tool
+        (Jungle Scout, Helium 10, Google Trends), or another feed you have
+        the legal/ToS right to use. Without this, the LLM has no real-time
+        grounding and any demand_signals claim is training-data recall, not
+        "current demand."
+        """
+        raise NotImplementedError(
+            "Plug in a compliant market-data source (marketplace API / licensed tool) here."
+        )
+
+    def register_research(self, research: ProductResearch) -> ProductResearch:
+        """Deterministically store a research result and enforce the
+        no-invented-numbers rule: Pursue/Watch calls need at least one cited
+        data source, not just a docstring promise."""
+        if research.recommendation in ("Pursue", "Watch") and not research.data_sources:
+            raise ValueError(
+                f"Refusing to register a '{research.recommendation}' recommendation "
+                f"for {research.product_idea!r} with no data_sources cited."
+            )
+        self.research_history[research.id] = research
+        return research
+
+    def record_outcome(self, outcome: ResearchOutcome) -> None:
+        """Store what happened after a research recommendation and fold it
+        into this niche's pattern stats."""
+        metrics = self._current_metrics()
+        metrics.outcome_history.append(outcome)
+
+        research = self.research_history.get(outcome.research_id)
+        if research is None or not research.positioning_angle:
+            return  # outcome for research we have no record of, or with no angle to attribute it to
+
+        angle = research.positioning_angle
+        if outcome.was_pursued and outcome.actual_result in ("launched", "profitable"):
+            if angle not in metrics.winning_patterns:
+                metrics.winning_patterns.append(angle)
+            if angle in metrics.losing_patterns:
+                metrics.losing_patterns.remove(angle)
+            return
+
+        if outcome.was_pursued and outcome.actual_result == "failed":
+            recent_for_angle = [
+                o
+                for o in metrics.outcome_history[-20:]
+                if self.research_history.get(o.research_id)
+                and self.research_history[o.research_id].positioning_angle == angle
+            ]
+            failed = sum(1 for o in recent_for_angle if o.actual_result == "failed")
+            if len(recent_for_angle) >= 3 and failed / len(recent_for_angle) > 0.66:
+                if angle not in metrics.losing_patterns:
+                    metrics.losing_patterns.append(angle)
+                if angle in metrics.winning_patterns:
+                    metrics.winning_patterns.remove(angle)
+
+    def get_recent_accuracy(self) -> float:
+        """Share of the last 15 outcomes, for the CURRENT focus, that were
+        pursued and turned out launched/profitable."""
+        recent = self._current_metrics().outcome_history[-15:]
+        if not recent:
+            return 0.0
+        useful = sum(1 for o in recent if o.was_pursued and o.actual_result in ("launched", "profitable"))
+        return useful / len(recent)
+
+    def export_state(self) -> str:
+        """Serialize learned state (research + per-focus metrics) to JSON so
+        it survives past this process -- NOOA does not persist Agent fields
+        across runs on its own. Call this at the end of a session and feed
+        the result to import_state() on the next one."""
+        return json.dumps(
+            {
+                "research_history": {
+                    k: v.model_dump(mode="json") for k, v in self.research_history.items()
+                },
+                "metrics_by_focus": {
+                    k: v.model_dump(mode="json") for k, v in self.metrics_by_focus.items()
+                },
+            }
+        )
+
+    def import_state(self, blob: str) -> None:
+        """Restore state produced by export_state(). Call right after construction."""
+        data = json.loads(blob)
+        self.research_history = {
+            k: ProductResearch.model_validate(v) for k, v in data["research_history"].items()
+        }
+        self.metrics_by_focus = {
+            k: NicheMetrics.model_validate(v) for k, v in data["metrics_by_focus"].items()
+        }
+
+    def set_focus(self, marketplace: str, niche: str = "") -> str:
+        """Set the current marketplace/niche focus. Pure bookkeeping, so this
+        stays a deterministic method rather than an LLM call."""
+        self.target_marketplace = marketplace.strip()
+        self.target_niche = niche.strip()
+        metrics = self._current_metrics()
+        if not metrics.outcome_history:
+            return (
+                f"Focus set to {self.target_marketplace} / {self.target_niche or 'general'}. "
+                "No prior history -- starting fresh."
+            )
+        return (
+            f"Focus set to {self.target_marketplace} / {self.target_niche or 'general'}. "
+            f"Resuming existing history: {len(metrics.outcome_history)} outcomes, "
+            f"{self.get_recent_accuracy():.0%} recent hit rate. "
+            f"Winning patterns: {metrics.winning_patterns or 'none yet'}. "
+            f"Losing patterns: {metrics.losing_patterns or 'none yet'}."
+        )
+
+    # --- Agentic (LLM-driven) methods ---
+
+    async def research_product(self, product_idea: str = "") -> ProductResearch:
+        """
+        Research one product (or find a strong candidate if none is given)
+        for the current target_marketplace/target_niche focus. Call
+        self.search_market_signals(query) to ground demand_signals and cost
+        estimates in real data -- do not rely on memorized/training
+        knowledge. List every source you actually used in data_sources. Be
+        honest when data is weak: a low-confidence, well-hedged result beats
+        a confident guess. Prefer this niche's winning_patterns and avoid its
+        losing_patterns (see self._current_metrics()). Return a complete
+        ProductResearch object.
+        """
+        ...
+
+    async def generate_research(self, product_idea: str = "") -> ProductResearch:
+        """Orchestrator: research one product, then deterministically
+        register it so the no-invented-numbers rule is always enforced,
+        never just promised in a docstring."""
+        research = await self.research_product(product_idea)
+        return self.register_research(research)
+
+    async def find_opportunities(self, count: int = 3) -> list[ProductResearch]:
+        """Deterministic orchestrator: research up to `count` candidates
+        (capped at max_research_per_call so a bad call can't burn unbounded
+        LLM spend), registering each one. Quality over quantity is enforced
+        by register_research, not left to the model to remember."""
+        count = max(1, min(count, self.max_research_per_call))
+        return [await self.generate_research() for _ in range(count)]
+
+    async def reflect_and_improve(self) -> str:
+        """
+        Review this focus's recent outcome_history. winning_patterns and
+        losing_patterns are already maintained deterministically by
+        record_outcome -- use them rather than re-deriving them from raw
+        history. Summarize what to repeat, avoid, and test next, and update
+        self._current_metrics().notes with anything concrete you learn.
+        """
+        ...
+
+    async def daily_cycle(self) -> DailyResearchReport:
+        """Deterministic orchestrator: reflect on recent outcomes, then
+        research fresh opportunities. Structured output so a caller
+        (dashboard, task tracker, digest message) can consume it without
+        parsing prose."""
+        reflection = await self.reflect_and_improve()
+        opportunities = await self.find_opportunities()
+
+        counts = {"Pursue": 0, "Watch": 0, "Avoid": 0}
+        for research in opportunities:
+            counts[research.recommendation] += 1
+
+        return DailyResearchReport(
+            focus=self._focus_key(),
+            reflection=reflection,
+            research_ids=[r.id for r in opportunities],
+            pursue_count=counts["Pursue"],
+            watch_count=counts["Watch"],
+            avoid_count=counts["Avoid"],
+            hit_rate=self.get_recent_accuracy(),
+            sample_size=len(self._current_metrics().outcome_history[-15:]),
+        )
