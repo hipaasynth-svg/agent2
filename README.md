@@ -19,12 +19,40 @@ re-checks it as defense in depth for objects that reach it some other way.
 Before running it for real:
 
 1. Set an API key for whatever model `get_llm_client(...)` is configured for.
-2. Implement `search_market_signals()` against a real market-data source
-   (marketplace search/best-sellers API, a licensed keyword/trends tool, or
-   another feed you have the legal/ToS right to use — this file intentionally
-   does not hardcode a scraper).
+2. Provide market-data grounding for `search_market_signals()`. It ships wired
+   to two **free** sources (see below); configure at least one, or swap in
+   your own feed.
 3. Call `agent.export_state()` / `agent.import_state()` around runs if you
    want learned patterns and history to persist across sessions.
+
+### Market-data grounding (`search_market_signals`)
+
+`search_market_signals(query)` returns normalized signal dicts from two free
+sources. Each signal carries an `available` flag and a ready-to-use `citation`
+string for `ProductResearch.data_sources`. A source that is unconfigured,
+rate-limited, or down returns a single `available: False` status signal
+instead of raising, so one dead source never aborts research — the model is
+expected to see the gap and lower its confidence (or recommend "Avoid")
+rather than invent a number.
+
+| Source | Gives | Setup |
+| --- | --- | --- |
+| **Google Trends** (via `pytrends`) | relative search interest + rising related queries (demand) | none — no key needed |
+| **eBay Browse API** | live active-listing counts + price spread (competition / price) | free app keys from [developer.ebay.com](https://developer.ebay.com), exported as env vars |
+
+```bash
+# Only needed for the eBay source:
+export EBAY_CLIENT_ID=your-app-id
+export EBAY_CLIENT_SECRET=your-cert-id
+```
+
+`pytrends` is an *unofficial* Google Trends client — fine for research, but
+know it can rate-limit or break; those cases surface as an `available: false`
+signal, not a crash. Marketplace, timeframe, and eBay/sandbox base URLs are
+configurable via the `google_trends_timeframe`, `ebay_marketplace_id`,
+`ebay_api_base`, and `ebay_oauth_base` fields on the agent. To add another
+compliant feed, write a `_*_signals(query)` helper and append it in
+`search_market_signals()`.
 
 ```bash
 pip install -r requirements.txt

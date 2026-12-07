@@ -196,6 +196,76 @@ def test_export_import_state_round_trip_preserves_research_and_patterns():
     )
 
 
+def test_normalize_trends_summarizes_series_and_citation():
+    agent = _agent()
+    # steadily rising series -> "rising"; citation ready for data_sources.
+    signals = agent._normalize_trends("air fryer liner", "today 12-m", list(range(1, 40)), ["rising term"])
+    assert len(signals) == 1
+    sig = signals[0]
+    assert sig["available"] is True
+    assert sig["source"] == "Google Trends"
+    assert sig["latest_interest"] == 39
+    assert sig["trend"] == "rising"
+    assert sig["rising_related_queries"] == ["rising term"]
+    assert "Google Trends search interest" in sig["citation"]
+
+
+def test_normalize_trends_empty_series_reports_unavailable():
+    agent = _agent()
+    signals = agent._normalize_trends("obscure thing", "today 12-m", [], [])
+    assert signals[0]["available"] is False
+    assert signals[0]["source"] == "Google Trends"
+
+
+def test_trend_direction_classifies_falling_and_flat():
+    agent = _agent()
+    assert agent._trend_direction(list(range(40, 0, -1))) == "falling"
+    assert agent._trend_direction([50] * 30) == "flat"
+    assert agent._trend_direction([1, 2]) == "insufficient-data"
+
+
+def test_normalize_ebay_computes_price_spread_and_competition():
+    agent = _agent()
+    payload = {
+        "total": 1500,
+        "itemSummaries": [
+            {"price": {"value": "19.99", "currency": "USD"}},
+            {"price": {"value": "9.50", "currency": "USD"}},
+            {"price": {"value": "40.00", "currency": "USD"}},
+            {"title": "no price here"},
+        ],
+    }
+    sig = agent._normalize_ebay("silicone spatula", payload)[0]
+    assert sig["available"] is True
+    assert sig["active_listing_count"] == 1500
+    assert sig["competition_hint"] == "High"
+    assert sig["sampled_listings"] == 3
+    assert sig["price_low"] == 9.5
+    assert sig["price_high"] == 40.0
+    assert sig["currency"] == "USD"
+    assert "eBay active listings" in sig["citation"]
+
+
+def test_normalize_ebay_handles_no_prices():
+    agent = _agent()
+    sig = agent._normalize_ebay("nothing", {"total": 5, "itemSummaries": []})[0]
+    assert sig["available"] is True  # count is still a real signal
+    assert sig["sampled_listings"] == 0
+    assert sig["competition_hint"] == "Low"
+    assert "price_low" not in sig
+    assert "no prices in sample" in sig["citation"]
+
+
+def test_ebay_signals_unavailable_without_credentials(monkeypatch):
+    monkeypatch.delenv("EBAY_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EBAY_CLIENT_SECRET", raising=False)
+    agent = _agent()
+    signals = agent._ebay_signals("anything")  # returns before any network call
+    assert len(signals) == 1
+    assert signals[0]["available"] is False
+    assert "EBAY_CLIENT_ID" in signals[0]["reason"]
+
+
 def test_niche_metrics_are_scoped_per_focus():
     agent = _agent()
     agent.set_focus("Amazon", "kitchen gadgets")

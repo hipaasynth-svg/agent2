@@ -11,7 +11,10 @@ Agent.register_research as defense in depth. Sourcing demand signals still
 requires a real data feed -- see search_market_signals() below.
 """
 
+import base64
 import json
+import os
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -125,6 +128,15 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
     target_niche: str = ""
     max_research_per_call: int = 10  # cost/rate guardrail for find_opportunities()
 
+    # --- search_market_signals() configuration (all free sources) ---
+    # Google Trends needs no credentials. eBay's Browse API needs a free
+    # developer.ebay.com app key pair, read from the EBAY_CLIENT_ID /
+    # EBAY_CLIENT_SECRET environment variables (never hardcode secrets here).
+    google_trends_timeframe: str = "today 12-m"  # any pytrends timeframe string
+    ebay_marketplace_id: str = "EBAY_US"  # e.g. EBAY_US, EBAY_GB, EBAY_DE
+    ebay_api_base: str = "https://api.ebay.com"  # sandbox: https://api.sandbox.ebay.com
+    ebay_oauth_base: str = "https://api.ebay.com"  # sandbox: https://api.sandbox.ebay.com
+
     research_history: dict[str, ProductResearch]
     metrics_by_focus: dict[str, NicheMetrics]
 
@@ -151,17 +163,238 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
 
     def search_market_signals(self, query: str) -> list[dict]:
         """
-        Grounding hook for research_product()/find_opportunities(). Wire this
-        to a real data source before running this agent for real -- a
-        marketplace search/best-sellers API, a licensed keyword/trends tool
-        (Jungle Scout, Helium 10, Google Trends), or another feed you have
-        the legal/ToS right to use. Without this, the LLM has no real-time
-        grounding and any demand_signals claim is training-data recall, not
-        "current demand."
+        Grounding hook for research_product()/find_opportunities(). Returns a
+        list of normalized signal dicts from two free sources:
+
+        - Google Trends (via `pytrends`, no credentials) -> relative search
+          interest and rising related queries: the demand half.
+        - eBay Browse API (free developer.ebay.com app keys via the
+          EBAY_CLIENT_ID / EBAY_CLIENT_SECRET env vars) -> live active-listing
+          counts and prices: the competition / price half.
+
+        Each signal carries a ready-to-use `citation` string for
+        ProductResearch.data_sources and an `available` flag. A source that is
+        unconfigured, rate-limited, or down yields a single `available: False`
+        status signal instead of raising, so one dead source never aborts
+        research -- the model is expected to see the gap and downgrade its
+        confidence (or recommend "Avoid") rather than invent a number.
+
+        Swap in another compliant feed (a marketplace best-sellers API, a
+        licensed keyword/trends tool) by adding a `_*_signals(query)` helper
+        and appending it below.
         """
-        raise NotImplementedError(
-            "Plug in a compliant market-data source (marketplace API / licensed tool) here."
+        signals: list[dict] = []
+        signals.extend(self._google_trends_signals(query))
+        signals.extend(self._ebay_signals(query))
+        return signals
+
+    # --- Free market-data sources ---
+
+    @staticmethod
+    def _today() -> str:
+        return datetime.now(UTC).date().isoformat()
+
+    @staticmethod
+    def _source_unavailable(source: str, reason: str) -> dict:
+        """A signal that tells the model a source returned nothing and why, so
+        'no data' is visible in the grounding rather than silently absent."""
+        return {
+            "source": source,
+            "signal_type": "unavailable",
+            "available": False,
+            "reason": reason,
+            "retrieved_at": EcommerceProductResearchAgent._today(),
+        }
+
+    def _google_trends_signals(self, query: str) -> list[dict]:
+        """Relative search interest + rising related queries from Google Trends.
+        `pytrends` is an unofficial client; treat outages/rate limits as an
+        unavailable source, not a crash."""
+        try:
+            from pytrends.request import TrendReq
+        except ImportError:
+            return [
+                self._source_unavailable("Google Trends", "pytrends not installed (pip install pytrends)")
+            ]
+        try:
+            pytrends = TrendReq(hl="en-US", tz=0)
+            pytrends.build_payload([query], timeframe=self.google_trends_timeframe)
+            interest = pytrends.interest_over_time()
+            series = [] if interest.empty else [int(v) for v in interest[query].tolist()]
+            related = (pytrends.related_queries() or {}).get(query) or {}
+            rising = related.get("rising")
+            rising_terms = [] if rising is None or rising.empty else rising["query"].tolist()[:5]
+        except Exception as exc:  # network/rate-limit/shape changes in an unofficial API
+            return [self._source_unavailable("Google Trends", f"{type(exc).__name__}: {exc}")]
+        return self._normalize_trends(query, self.google_trends_timeframe, series, rising_terms)
+
+    def _normalize_trends(
+        self, query: str, timeframe: str, series: list[int], rising_terms: list[str]
+    ) -> list[dict]:
+        """Pure normalization of Google Trends data into one signal dict.
+        Split out from the network call so it is unit-testable offline."""
+        if not series:
+            return [self._source_unavailable("Google Trends", "no interest data returned for query")]
+        latest = series[-1]
+        mean_interest = round(sum(series) / len(series), 1)
+        direction = self._trend_direction(series)
+        retrieved = self._today()
+        return [
+            {
+                "source": "Google Trends",
+                "signal_type": "search_interest",
+                "available": True,
+                "query": query,
+                "timeframe": timeframe,
+                "latest_interest": latest,  # 0-100, relative to the series peak
+                "mean_interest": mean_interest,
+                "trend": direction,  # rising / flat / falling
+                "rising_related_queries": rising_terms,
+                "retrieved_at": retrieved,
+                "citation": (
+                    f"Google Trends search interest ({timeframe}) for {query!r}: "
+                    f"latest {latest}/100, mean {mean_interest}/100, {direction}; "
+                    f"retrieved {retrieved}"
+                ),
+            }
+        ]
+
+    @staticmethod
+    def _trend_direction(series: list[int]) -> str:
+        """Compare the recent window against the preceding one; relative, since
+        Trends values are already normalized 0-100 within the series."""
+        if len(series) < 4:
+            return "insufficient-data"
+        window = max(2, len(series) // 6)
+        recent = sum(series[-window:]) / window
+        prior = sum(series[-2 * window : -window]) / window
+        if prior == 0:
+            return "rising" if recent > 0 else "flat"
+        change = (recent - prior) / prior
+        if change > 0.15:
+            return "rising"
+        if change < -0.15:
+            return "falling"
+        return "flat"
+
+    def _ebay_signals(self, query: str) -> list[dict]:
+        """Live active-listing count and price spread from the eBay Browse API.
+        Needs free app keys in EBAY_CLIENT_ID / EBAY_CLIENT_SECRET."""
+        client_id = os.environ.get("EBAY_CLIENT_ID")
+        client_secret = os.environ.get("EBAY_CLIENT_SECRET")
+        if not (client_id and client_secret):
+            return [
+                self._source_unavailable(
+                    "eBay Browse API",
+                    "set EBAY_CLIENT_ID and EBAY_CLIENT_SECRET (free keys from developer.ebay.com)",
+                )
+            ]
+        try:
+            import requests
+        except ImportError:
+            return [
+                self._source_unavailable("eBay Browse API", "requests not installed (pip install requests)")
+            ]
+        try:
+            token = self._ebay_app_token(client_id, client_secret)
+            resp = requests.get(
+                f"{self.ebay_api_base}/buy/browse/v1/item_summary/search",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-EBAY-C-MARKETPLACE-ID": self.ebay_marketplace_id,
+                },
+                params={"q": query, "limit": 50},
+                timeout=20,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except Exception as exc:
+            return [self._source_unavailable("eBay Browse API", f"{type(exc).__name__}: {exc}")]
+        return self._normalize_ebay(query, payload)
+
+    def _ebay_app_token(self, client_id: str, client_secret: str) -> str:
+        """Client-credentials (application) OAuth token for the Browse API,
+        cached on the instance until shortly before it expires."""
+        cached = getattr(self, "_ebay_token_cache", None)
+        if cached and cached[1] > time.time() + 60:
+            return cached[0]
+        import requests
+
+        creds = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        resp = requests.post(
+            f"{self.ebay_oauth_base}/identity/v1/oauth2/token",
+            headers={
+                "Authorization": f"Basic {creds}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data={
+                "grant_type": "client_credentials",
+                "scope": "https://api.ebay.com/oauth/api_scope",
+            },
+            timeout=20,
         )
+        resp.raise_for_status()
+        body = resp.json()
+        token = body["access_token"]
+        self._ebay_token_cache = (token, time.time() + int(body.get("expires_in", 7200)))
+        return token
+
+    def _normalize_ebay(self, query: str, payload: dict) -> list[dict]:
+        """Pure normalization of a Browse API item_summary/search response into
+        one signal dict. Split out from the network call so it is unit-testable
+        offline."""
+        summaries = payload.get("itemSummaries") or []
+        total = payload.get("total", len(summaries))
+        prices: list[float] = []
+        currency: str | None = None
+        for item in summaries:
+            price = item.get("price") or {}
+            value = price.get("value")
+            if value is None:
+                continue
+            try:
+                prices.append(float(value))
+            except (TypeError, ValueError):
+                continue
+            currency = currency or price.get("currency")
+
+        # More listings => more sellers competing for the same buyers.
+        competition_hint = "High" if total >= 1000 else "Medium" if total >= 100 else "Low"
+        retrieved = self._today()
+        signal: dict[str, Any] = {
+            "source": "eBay Browse API",
+            "signal_type": "active_listings",
+            "available": True,
+            "query": query,
+            "marketplace": self.ebay_marketplace_id,
+            "active_listing_count": total,
+            "sampled_listings": len(prices),
+            "competition_hint": competition_hint,
+            "retrieved_at": retrieved,
+        }
+        if prices:
+            prices.sort()
+            low, high = prices[0], prices[-1]
+            median = prices[len(prices) // 2]
+            signal.update(
+                {
+                    "currency": currency,
+                    "price_low": round(low, 2),
+                    "price_median": round(median, 2),
+                    "price_high": round(high, 2),
+                    "citation": (
+                        f"eBay active listings for {query!r} ({self.ebay_marketplace_id}): "
+                        f"{total} listings, price {currency} {low:.2f}-{high:.2f} "
+                        f"(median {median:.2f}); retrieved {retrieved}"
+                    ),
+                }
+            )
+        else:
+            signal["citation"] = (
+                f"eBay active listings for {query!r} ({self.ebay_marketplace_id}): "
+                f"{total} listings, no prices in sample; retrieved {retrieved}"
+            )
+        return [signal]
 
     def register_research(self, research: ProductResearch) -> ProductResearch:
         """Deterministically store a research result. The no-invented-numbers
