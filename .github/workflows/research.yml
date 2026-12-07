@@ -1,0 +1,49 @@
+name: Product research
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 14 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    if: ${{ vars.AGENT2_RESEARCH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BRAVE_SEARCH_API_KEY: ${{ secrets.BRAVE_SEARCH_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check configuration
+        run: |
+          test -n "$BRAVE_SEARCH_API_KEY" || { echo "Missing Brave Search credential"; exit 1; }
+          test -n "$ANTHROPIC_API_KEY" || { echo "Missing model credential"; exit 1; }
+      - uses: actions/cache/restore@v4
+        with:
+          path: research_state.json
+          key: agent2-state-${{ github.run_id }}
+          restore-keys: agent2-state-
+      - run: pip install -r requirements.txt
+      - name: Run bounded research
+        run: python run_research.py --count 3
+      - uses: actions/cache/save@v4
+        with:
+          path: research_state.json
+          key: agent2-state-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: research-report
+          path: research_report.json
+          retention-days: 30
+          if-no-files-found: error
