@@ -1,6 +1,6 @@
 """Unit economics with explicit inputs; unknown costs are not zero."""
 
-from decimal import Decimal, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal
 from math import isfinite
 
 from pydantic import BaseModel, Field
