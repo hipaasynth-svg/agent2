@@ -84,6 +84,8 @@ async def run(args: argparse.Namespace) -> None:
         await _run(args)
         report = json.loads(Path(args.output).read_text(encoding="utf-8"))
         status = report.get("status", "unknown")
+    except Exception as exc:
+        report = {"status": "failed", "recommendations": [], "error_type": type(exc).__name__}
     finally:
         record = audit.finish(report, status)
         archive = upload_workdrive(record)
