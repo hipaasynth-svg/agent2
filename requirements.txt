@@ -1,2 +1,2 @@
-nooa
+nooa==0.0.13
 pydantic>=2
