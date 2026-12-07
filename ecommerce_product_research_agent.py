@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from nooa import Agent
+from nooa import Agent, PredictStrategy, strategy
 from nooa.errors import NemoOOAgentsError
 from nooa.unifiedllm.registry import get_llm_client
 from pydantic import BaseModel, Field, model_validator
@@ -265,6 +265,7 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
 
     # --- Agentic (LLM-driven) methods ---
 
+    @strategy(PredictStrategy())
     async def research_product(self, product_idea: str = "") -> ProductResearch:
         """
         Research one product (or find a strong candidate if none is given)
@@ -304,6 +305,7 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
                 self._last_find_opportunities_skipped += 1
         return results
 
+    @strategy(PredictStrategy())
     async def reflect_and_improve(self) -> str:
         """
         Review this focus's recent outcome_history. winning_patterns and
