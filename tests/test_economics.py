@@ -5,11 +5,11 @@ from economics import UnitEconomics
 
 
 def example(**overrides):
-    values = dict(
-        retail_price=560, production_cost=50, shipping_cost=20,
-        packaging_cost=10, fixed_fees=0, acquisition_cost=0,
-        refund_reserve=0, percentage_fee=30,
-    )
+    values = {
+        "retail_price": 560, "production_cost": 50, "shipping_cost": 20,
+        "packaging_cost": 10, "fixed_fees": 0, "acquisition_cost": 0,
+        "refund_reserve": 0, "percentage_fee": 30,
+    }
     return UnitEconomics(**(values | overrides))
 
 
