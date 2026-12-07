@@ -85,3 +85,13 @@ exercises the real `EcommerceProductResearchAgent` NOOA class end to end
 using `nooa.unifiedllm.fake.FakeLLMClient` — constructing it needs no
 network access or model credentials (`get_llm_client()` only builds routing
 config), so there's no reason to skip testing it for real.
+
+## Grounded research runner
+
+Set `BRAVE_SEARCH_API_KEY` and the configured model provider key in your environment (never commit keys). Run:
+
+```bash
+python run_research.py --marketplace Etsy --niche "original cat art and fine art prints"
+```
+
+The runner retrieves bounded live search evidence, records source URLs and retrieval timestamps, rejects citations outside that evidence, caps search-only recommendations at Watch, and writes local research state and a JSON report. Search snippets are not verified sales volume or margins. The original agent's direct search hook is still a placeholder; use the runner for this first integration. Keep the state and report outside version control if they include private business information. No purchases or outreach are initiated. Scheduling and marketplace-specific demand/cost integrations are future work.

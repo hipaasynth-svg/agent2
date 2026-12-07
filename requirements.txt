@@ -1,4 +1,4 @@
-nooa
+nooa==0.0.13
 pydantic>=2
 pytrends  # Google Trends grounding for search_market_signals()
 requests  # eBay Browse API grounding for search_market_signals()
