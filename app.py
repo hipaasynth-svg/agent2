@@ -26,7 +26,7 @@ def health():
         "service": "agent2",
         "status": "ok",
         "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
-        "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY")),
+        "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
         "persistent_storage": False,
@@ -40,7 +40,9 @@ async def research(request: ResearchRequest, authorization: str = Header(default
         raise HTTPException(401, "Unauthorized")
     if os.getenv("AGENT2_RESEARCH_ENABLED") != "true":
         raise HTTPException(503, "Research disabled")
-    if not os.getenv("BRAVE_SEARCH_API_KEY") or not os.getenv("ANTHROPIC_API_KEY"):
+    if not (os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")):
+        raise HTTPException(503, "Research credentials missing")
+    if not os.getenv("ANTHROPIC_API_KEY"):
         raise HTTPException(503, "Research credentials missing")
     # Lazy import keeps health independent of the model provider.
     from run_research import run
