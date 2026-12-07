@@ -11,6 +11,7 @@ from nooa.errors import NemoOOAgentsError
 
 from ecommerce_product_research_agent import EcommerceProductResearchAgent
 from market_data import search_signals
+from run_audit import RunAudit, upload_workdrive
 
 
 def atomic_write(path: Path, content: str) -> None:
@@ -26,7 +27,7 @@ def atomic_write(path: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-async def run(args: argparse.Namespace) -> None:
+async def _run(args: argparse.Namespace) -> None:
     evidence = []
     for topic in ("listing prices original artwork", "buyer reviews complaints", "demand sold listings"):
         for item in search_signals(f"{args.marketplace} {args.niche} {topic}", count=5):
@@ -72,6 +73,24 @@ async def run(args: argparse.Namespace) -> None:
     atomic_write(state, agent.export_state())
     atomic_write(Path(args.output), json.dumps(report, indent=2))
     print(f"Saved {len(results)} research candidates to {args.output}")
+
+
+async def run(args: argparse.Namespace) -> None:
+    audit = RunAudit("agent2")
+    audit.start()
+    report = {}
+    status = "failed"
+    try:
+        await _run(args)
+        report = json.loads(Path(args.output).read_text(encoding="utf-8"))
+        status = report.get("status", "unknown")
+    finally:
+        record = audit.finish(report, status)
+        archive = upload_workdrive(record)
+        # Preserve evidence and audit in the authenticated response / Redis bridge.
+        report["audit"] = record
+        report["workdrive_archive"] = archive
+        atomic_write(Path(args.output), json.dumps(report, indent=2))
 
 
 def main() -> None:
