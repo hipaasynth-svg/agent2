@@ -95,3 +95,7 @@ python run_research.py --marketplace Etsy --niche "original cat art and fine art
 ```
 
 The runner retrieves bounded live search evidence, records source URLs and retrieval timestamps, rejects citations outside that evidence, caps search-only recommendations at Watch, and writes local research state and a JSON report. Search snippets are not verified sales volume or margins. The original agent's direct search hook is still a placeholder; use the runner for this first integration. Keep the state and report outside version control if they include private business information. No purchases or outreach are initiated. Scheduling and marketplace-specific demand/cost integrations are future work.
+
+## Vercel deployment
+
+Import the repository with root directory `.` and FastAPI framework detection. The root `app.py` exports `app`; no custom build command or output directory is needed. Python 3.12 is selected via `.python-version`. The free health endpoint reports configuration booleans only. `POST /research` requires an `Authorization: Bearer <AGENT2_API_TOKEN>` header, `AGENT2_RESEARCH_ENABLED=true`, `BRAVE_SEARCH_API_KEY`, and `ANTHROPIC_API_KEY`. Set credentials as sensitive Production environment variables on the **agent2** project, not in source. Keep research disabled until authenticated deployment testing and budget controls are complete. The endpoint returns a report and uses temporary files; durable Vercel storage and automated Vercel scheduling are not yet implemented. Do not enable both GitHub and Vercel research schedulers.
