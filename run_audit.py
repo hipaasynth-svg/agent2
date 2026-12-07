@@ -36,7 +36,7 @@ class RunAudit(SpanExporter):
     def export(self, spans):
         for span in spans:
             attrs = dict(span.attributes or {})
-            if attrs.get("openinference.span.kind") != "LLM":
+            if attrs.get("openinference.span.kind") != "LLM" or attrs.get("session.id") != self.run_id:
                 continue
             allowed = {}
             for key, value in attrs.items():
