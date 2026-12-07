@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 
 
 def search_signals(query: str, *, count: int = 8) -> list[dict]:
-    key = os.environ.get("BRAVE_SEARCH_API_KEY")
+    key = os.environ.get("BRAVE_SEARCH_API_KEY") or os.environ.get("BRAVE_SEARCH_API")
     if not key:
         raise ValueError("BRAVE_SEARCH_API_KEY is required for live research")
     query = query.strip()[:400]
