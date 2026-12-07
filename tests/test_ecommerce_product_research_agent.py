@@ -280,3 +280,14 @@ def test_niche_metrics_are_scoped_per_focus():
 
     agent.set_focus("Amazon", "pet supplies")
     assert agent._current_metrics().winning_patterns == []
+
+
+@pytest.mark.asyncio
+async def test_research_from_evidence_uses_structured_prediction():
+    url = "https://example.com/listing"
+    agent = _agent({**VALID, "data_sources": [url], "recommendation": "Watch"})
+    result = await agent.research_from_evidence(
+        "Etsy", "cat art", [{"url": url, "snippet": "Advertised print price $18"}]
+    )
+    assert result.recommendation == "Watch"
+    assert result.data_sources == [url]
