@@ -109,7 +109,8 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
     Hard rules, non-negotiable:
     - Never invent or estimate demand, sales, or ranking numbers from memory.
       Ground every demand_signals claim in supplied evidence or self.search_market_signals(query)
-      and list what you used in data_sources. When evidence is supplied, do not call external tools. A "Pursue" or "Watch" call
+      and list what you used in data_sources. When evidence is supplied, do not call external tools.
+      A "Pursue" or "Watch" call
       without at least one cited data source will fail validation -- it's
       a guess wearing a confidence score, not decision-ready research.
     - Say so explicitly when data is weak or unavailable rather than filling
