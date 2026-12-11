@@ -12,6 +12,7 @@ requires a real data feed -- see search_market_signals() below.
 """
 
 import base64
+import inspect
 import json
 import os
 import time
@@ -23,6 +24,8 @@ from nooa import Agent, PredictStrategy, strategy
 from nooa.errors import NemoOOAgentsError
 from nooa.unifiedllm.registry import get_llm_client
 from pydantic import BaseModel, Field, model_validator
+
+import executive_policy
 
 # --- Data contracts ---
 
@@ -587,3 +590,13 @@ class EcommerceProductResearchAgent(Agent, llm=llm):
             hit_rate=self.get_recent_accuracy(),
             sample_size=len(self._current_metrics().outcome_history[-15:]),
         )
+
+
+# The shared Master Executive Assistant policy comes first in the system prompt, then this agent's own
+# rules (nooa resolves the class docstring on every call). The research agent's hard rules stay in force:
+# where they are stricter, they win. Braces are escaped so nooa never evaluates any of this text as code.
+EcommerceProductResearchAgent.__doc__ = (
+    executive_policy.compose(inspect.cleandoc(EcommerceProductResearchAgent.__doc__ or ""))
+    .replace("{", "{{")
+    .replace("}", "}}")
+)
