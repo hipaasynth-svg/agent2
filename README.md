@@ -86,6 +86,15 @@ using `nooa.unifiedllm.fake.FakeLLMClient` — constructing it needs no
 network access or model credentials (`get_llm_client()` only builds routing
 config), so there's no reason to skip testing it for real.
 
+## Shared executive policy
+
+The agent's system prompt starts with the shared Master Executive Assistant policy
+(`executive_policy.py`, a pinned copy of the Art Manager gateway's policy), followed by this
+agent's own rules. Where the agent's rules are stricter (for example, never inventing demand
+numbers), they win. `tests/test_executive_policy.py` pins the policy version and SHA-256 and
+checks that every model request carries it. To update: copy the new file from the Art Manager
+repo and change the pinned values in the same commit.
+
 ## Grounded research runner
 
 Set `BRAVE_SEARCH_API_KEY` and the configured model provider key in your environment (never commit keys). Run:
