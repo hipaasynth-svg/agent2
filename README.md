@@ -103,7 +103,7 @@ Set `BRAVE_SEARCH_API_KEY` and the configured model provider key in your environ
 python run_research.py --marketplace Etsy --niche "original cat art and fine art prints"
 ```
 
-The runner retrieves bounded live search evidence, records source URLs and retrieval timestamps, rejects citations outside that evidence, caps search-only recommendations at Watch, and writes local research state and a JSON report. Search snippets are not verified sales volume or margins. The original agent's direct search hook is still a placeholder; use the runner for this first integration. Keep the state and report outside version control if they include private business information. No purchases or outreach are initiated. Scheduling and marketplace-specific demand/cost integrations are future work.
+The runner retrieves bounded live search evidence, records source URLs and retrieval timestamps, rejects citations outside that evidence, caps search-only recommendations at Watch, and writes local research state and a JSON report. Search snippets are not verified sales volume or margins. This runner grounds on live Brave Search evidence; the agent's own `search_market_signals()` hook (Google Trends + eBay, see above) is a separate grounding path, so the two can be configured and run independently. Keep the state and report outside version control if they include private business information. No purchases or outreach are initiated. Scheduling and marketplace-specific demand/cost integrations are future work.
 
 ## Vercel deployment
 
