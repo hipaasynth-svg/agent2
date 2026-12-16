@@ -14,10 +14,10 @@ from uuid import uuid4
 import requests
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-
 ACTIVE = ContextVar("active_research_audit", default=None)
 PRIVATE = re.compile(
-    r"(?i)^(?:buyer|customer|contact|email|phone|address|name|first_name|last_name|"
+    r"(?i)^(?:(?:buyer|customer|contact|shipping|billing)(?:_.*)?|email|phone|address|name|"
+    r"first_name|last_name|full_name|mobile|street|postal_code|apiKey|access_token|refresh_token|"
     r"authorization|password|secret|api_key|token|headers|reasoning|thinking|crm|sales_context)$"
 )
 SAVE = """
@@ -114,6 +114,9 @@ def redact(value):
     value = re.sub(r"(?<!\w)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\w)", "[PHONE]", value)
     value = re.sub(r"(?i)\b(?:buyer|contact|customer|name|address)\s*[:=]\s*[^,;\n]+", "[PRIVATE]", value)
     value = re.sub(r"(?i)\b(?:sk-|xox[baprs]-)[\w-]{8,}", "[SECRET]", value)
+    value = re.sub(r"(?i)\b(?:api[_-]?key|password|token|secret)\s*[:=]\s*[^\s,;]+", "[SECRET]", value)
+    value = re.sub(r"(?i)\b\d{1,6} [\w .-]{1,55} (?:street|st|ave|road|rd|blvd|lane|ln)\b",
+                   "[ADDRESS]", value)
     for key, secret in os.environ.items():
         if len(secret) >= 4 and re.search(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|BRAVE_SEARCH_API$",
                                           key, re.I):
