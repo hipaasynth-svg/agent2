@@ -108,3 +108,14 @@ def test_research(redis, monkeypatch):
     assert response.json()["recommendations"][0]["data_sources"] == [url]
     assert response.json()["budget_warnings"] == []
     assert int(redis.get(budget.month_key())) == 15150
+
+
+def test_cli_exit(redis, monkeypatch, tmp_path):
+    import run_research
+
+    monkeypatch.delenv("AGENT2_MONTHLY_BUDGET_USD")
+    monkeypatch.setattr("sys.argv", ["run_research.py", "--output", str(tmp_path / "report.json")])
+    with pytest.raises(SystemExit) as error:
+        run_research.main()
+    assert error.value.code == 1
+    requests.get.assert_not_called()
