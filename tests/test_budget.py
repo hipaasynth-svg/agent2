@@ -97,7 +97,8 @@ def test_research(redis, monkeypatch):
                       data_sources=[url], competition_level="Low", recommendation="Watch", confidence=0.3)
         response = Mock()
         response.json.return_value = {
-            "model": budget.MODEL, "usage": {"input_tokens": 100, "output_tokens": 10},
+            "stop_reason": "tool_use", "model": budget.MODEL,
+            "usage": {"input_tokens": 100, "output_tokens": 10},
             "content": [{"type": "tool_use", "name": "assessment", "input": result}],
         }
         return response
@@ -108,6 +109,23 @@ def test_research(redis, monkeypatch):
     assert response.json()["recommendations"][0]["data_sources"] == [url]
     assert response.json()["budget_warnings"] == []
     assert int(redis.get(budget.month_key())) == 15150
+    audit = response.json()["audit"]
+    assert audit["capture_status"] == "captured"
+    assert len(audit["search_calls"]) == 3
+    call, = audit["model_calls"]
+    assert call["microusd"] == 150 and not call["estimated"]
+    assert call["tool_use"][0]["input"]["product_idea"] == "cat print"
+    assert url in call["prompt"] and url in call["evidence_urls"]
+    assert call["stop_reason"] == "tool_use"
+    assert call["usage"]["input_tokens"] == 100
+    assert call["started_at"] <= call["finished_at"]
+    rid = audit["run_id"]
+    assert 7775900 < redis.ttl("agent2:audit:" + rid) <= 7776000
+    assert redis.lindex("agent2:audit:recent", 0) == rid
+    path = "/research/audit/" + rid
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=headers).json() == audit
+    assert client.get("/research/audit/bad", headers=headers).status_code == 404
 
 
 def test_cli_exit(redis, monkeypatch, tmp_path):
