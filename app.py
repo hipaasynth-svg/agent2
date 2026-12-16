@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+import budget
+
 app = FastAPI(title="Agent 2", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -25,7 +27,8 @@ def health():
     return {
         "service": "agent2",
         "status": "ok",
-        "research_enabled": False,  # No approved shared billing backend yet.
+        "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
+        **budget.health(),
         "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
@@ -44,12 +47,6 @@ async def research(request: ResearchRequest, authorization: str = Header(default
         raise HTTPException(503, "Research credentials missing")
     if not os.getenv("ANTHROPIC_API_KEY"):
         raise HTTPException(503, "Research credentials missing")
-    from research_ledger import require_paid_backend
-
-    try:
-        require_paid_backend()
-    except PermissionError:
-        raise HTTPException(503, "Paid research unavailable") from None
     # Lazy import keeps health independent of the model provider.
     from run_research import run
 
@@ -62,18 +59,8 @@ async def research(request: ResearchRequest, authorization: str = Header(default
                 count=request.count, state=str(state), output=str(output),
             ))
             return json.loads(output.read_text(encoding="utf-8"))
+    except budget.BudgetUnavailable:
+        raise HTTPException(503, "Research budget unavailable") from None
     except Exception:
         # Provider errors may contain credentials or request metadata.
         raise HTTPException(502, "Research failed") from None
-
-
-@app.get("/intelligence/{workflow}")
-def intelligence(workflow: str, authorization: str = Header(default="")):
-    token = os.getenv("AGENT2_API_TOKEN", "")
-    if not token or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
-        raise HTTPException(401, "Unauthorized")
-    from intelligence import SOURCES, report
-
-    if workflow not in SOURCES:
-        raise HTTPException(404, "Unknown workflow")
-    return report(workflow, os.getenv("AGENT2_PRIVATE_SNAPSHOT_DIR"))
