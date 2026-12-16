@@ -1,4 +1,3 @@
-import json
 from unittest.mock import patch
 
 import pytest
@@ -19,8 +18,8 @@ def test_search_records_provenance(monkeypatch):
         {"url": "https://example.com/art", "title": "Art", "description": "Listing"},
         {"url": "javascript:bad", "title": "Bad"},
     ]}}
-    with patch("market_data.urlopen") as opened:
-        opened.return_value.__enter__.return_value.read.return_value = json.dumps(payload).encode()
+    with patch("market_data.requests.get") as opened, patch("budget.command", return_value=5000):
+        opened.return_value.json.return_value = payload
         results = search_signals("cat art")
     assert len(results) == 1
     assert results[0]["url"] == "https://example.com/art"
@@ -31,6 +30,6 @@ def test_search_records_provenance(monkeypatch):
 def test_existing_vercel_alias(monkeypatch):
     monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
     monkeypatch.setenv("BRAVE_SEARCH_API", "test")
-    with patch("market_data.urlopen") as opened:
-        opened.return_value.__enter__.return_value.read.return_value = b'{"web": {"results": []}}'
+    with patch("market_data.requests.get") as opened, patch("budget.command", return_value=5000):
+        opened.return_value.json.return_value = {"web": {"results": []}}
         assert search_signals("cat art") == []
