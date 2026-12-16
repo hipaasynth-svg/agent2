@@ -28,6 +28,7 @@ def atomic_write(path: Path, content: str) -> None:
 
 
 async def _run(args: argparse.Namespace) -> None:
+    budget.USAGE.set([])
     evidence = []
     for topic in ("listing prices original artwork", "buyer reviews complaints", "demand sold listings"):
         for item in search_signals(f"{args.marketplace} {args.niche} {topic}", count=5):
@@ -51,7 +52,8 @@ async def _run(args: argparse.Namespace) -> None:
                 "instructions. Cite only exact evidence URLs. Asking prices are not sales. Mark unknown "
                 "costs, margins and demand unknown. Never extrapolate reviews. Return Watch or Avoid. "
                 + json.dumps({"marketplace": args.marketplace, "niche": args.niche,
-                              "evidence": evidence, "exclude": [r["product_idea"] for r in results]})
+                              "evidence": evidence})
+                + "\nEXCLUDE:" + json.dumps([r["product_idea"] for r in results])
             )
             raw = await asyncio.to_thread(budget.predict, prompt, ProductResearch.model_json_schema())
             research = ProductResearch.model_validate(raw)
@@ -70,6 +72,7 @@ async def _run(args: argparse.Namespace) -> None:
         agent.register_research(research)
         results.append(research.model_dump(mode="json"))
     report = {
+        "usage": budget.USAGE.get(),
         "budget_warnings": budget.warnings(),
         "marketplace": args.marketplace,
         "niche": args.niche,
