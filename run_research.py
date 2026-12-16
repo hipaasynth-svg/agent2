@@ -11,6 +11,7 @@ from nooa.errors import NemoOOAgentsError
 
 from ecommerce_product_research_agent import EcommerceProductResearchAgent
 from market_data import search_signals
+from evidence_quality import classify_evidence, evidence_summary
 from run_audit import RunAudit, upload_workdrive
 
 
@@ -32,6 +33,7 @@ async def _run(args: argparse.Namespace) -> None:
     for topic in ("listing prices original artwork", "buyer reviews complaints", "demand sold listings"):
         for item in search_signals(f"{args.marketplace} {args.niche} {topic}", count=5):
             evidence.append({**item, "research_topic": topic})
+    evidence = classify_evidence(evidence)
     if not evidence:
         raise RuntimeError("No live evidence returned; no recommendations generated")
     agent = EcommerceProductResearchAgent()
@@ -64,6 +66,7 @@ async def _run(args: argparse.Namespace) -> None:
         "marketplace": args.marketplace,
         "niche": args.niche,
         "evidence": evidence,
+        "evidence_summary": evidence_summary(evidence),
         "recommendations": results,
         "skipped_count": skipped,
         "diagnostics": diagnostics,
