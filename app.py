@@ -1,6 +1,7 @@
 """Vercel FastAPI entrypoint. No paid work is performed at import or health check."""
 
 import argparse
+import asyncio
 import hmac
 import json
 import os
@@ -27,15 +28,17 @@ class ResearchRequest(BaseModel):
 @app.get("/")
 @app.get("/health")
 def health():
+    status = budget.health()
+    budget_ready = status["month_spent_usd"] is not None
     return {
         "service": "agent2",
         "status": "ok",
         "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
-        **budget.health(),
+        **status,
         "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
-        "persistent_storage": False,
+        "persistent_storage": bool(os.getenv("KV_REST_API_READ_ONLY_TOKEN") and budget_ready),
     }
 
 
@@ -56,6 +59,7 @@ async def research(request: ResearchRequest, authorization: str = Header(default
     try:
         hit = reports.cached(request)
         if hit:
+            hit["sales_context"] = await asyncio.to_thread(sales.summary, bridge=True)
             return hit
         with TemporaryDirectory() as directory:
             state = Path(directory) / "state.json"
@@ -69,6 +73,8 @@ async def research(request: ResearchRequest, authorization: str = Header(default
                 reports.save(request, result)
             except budget.BudgetUnavailable:
                 result["history_warning"] = "Report storage unavailable"
+            if os.getenv("KV_REST_API_READ_ONLY_TOKEN"):
+                result["sales_context"] = await asyncio.to_thread(sales.summary, bridge=True)
             return result
     except budget.BudgetUnavailable:
         raise HTTPException(503, "Research budget unavailable") from None
