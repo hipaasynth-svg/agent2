@@ -34,9 +34,16 @@ async def _run(args: argparse.Namespace) -> None:
             evidence.append({**item, "research_topic": topic})
     rows = evidence
     evidence = classify_evidence(rows)
+    seen = set()
     for row in rows:
         if not classify_evidence([row]):
             decision("invalid_evidence", url=row.get("url"))
+            continue
+        key = (row["url"], row.get("kind", "web_search_result"),
+               row["research_topic"], row.get("snippet", ""))
+        if key in seen:
+            decision("duplicate_evidence", url=row["url"])
+        seen.add(key)
     decision("evidence_filtered", submitted=len(rows), retained=len(evidence))
     if not evidence:
         raise RuntimeError("No live evidence returned; no recommendations generated")
@@ -122,6 +129,7 @@ async def run(args: argparse.Namespace) -> None:
         if "error_type" in report:
             decision("run_failed", error_type=report["error_type"])
         record = audit.finish(report, status)
+        report["run_id"] = audit.run_id
         report["audit_storage"] = persist(record)
         archive = None if report.get("error_type") == "BudgetUnavailable" else upload_workdrive(record)
         # Preserve evidence and audit in the authenticated response / Redis bridge.
