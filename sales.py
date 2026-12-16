@@ -12,8 +12,9 @@ import budget
 
 
 def fetch(url, headers, body=None):
+    payload = {"data": body} if url == "https://oauth2.googleapis.com/token" else {"json": body}
     response = requests.request("GET" if body is None else "POST", url, headers=headers,
-                                json=body, timeout=8, allow_redirects=False)
+                                timeout=8, allow_redirects=False, **payload)
     if response.status_code != 200:
         raise ValueError("Source unavailable")
     return response.json()
@@ -54,6 +55,7 @@ def crm():
             if stage == "do_not_contact":
                 continue
             for piece in set(row.get("piece_ids", [])):
+                piece = str(piece)
                 stats = pieces.setdefault(piece, Counter())
                 stats["linked"] += 1
                 stats["responded"] += int(answered)
