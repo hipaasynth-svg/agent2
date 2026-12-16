@@ -12,12 +12,20 @@ def classify_evidence(rows):
     result = []
     seen = set()
     for row in rows:
-        url = row.get("url", "")
-        parsed = urlsplit(url)
+        if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+            continue
+        url = row["url"]
+        try:
+            parsed = urlsplit(url)
+            _ = parsed.port
+        except ValueError:
+            continue
         if parsed.scheme != "https" or not parsed.hostname:
             continue
         kind = row.get("kind", "web_search_result")
-        if kind not in SOURCE_KINDS:
+        if not isinstance(kind, str) or kind not in SOURCE_KINDS:
+            continue
+        if any(not isinstance(row.get(k, ""), str) for k in ("research_topic", "snippet")):
             continue
         key = (url, kind, row.get("research_topic", ""), row.get("snippet", ""))
         if key in seen:
@@ -29,7 +37,7 @@ def classify_evidence(rows):
 
 def evidence_summary(rows):
     """Counts are evidence records, never sales counts."""
-    counts = {kind: 0 for kind in sorted(SOURCE_KINDS)}
+    counts = dict.fromkeys(sorted(SOURCE_KINDS), 0)
     for row in rows:
         counts[row["kind"]] += 1
     return {"record_counts": counts,
