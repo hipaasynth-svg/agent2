@@ -127,12 +127,14 @@ def market():
             "links": list(dict.fromkeys(r["url"] for r in rows if r["url"].startswith("https://")))[:30]}
 
 
-def summary():
+def summary(bridge=False):
     from concurrent.futures import ThreadPoolExecutor
 
     sources = {"crm": crm, "inventory": inventory, "studio": profit, "market": market,
                "analytics": lambda: google(False), "search_console": lambda: google(True),
                "apollo": discovery}
+    if bridge:
+        sources = {k: sources[k] for k in ("crm", "inventory")}
     data = {}
     with ThreadPoolExecutor(max_workers=7) as pool:
         jobs = {k: pool.submit(fn) for k, fn in sources.items()}
@@ -148,6 +150,10 @@ def summary():
         opportunities = [{**item, "crm": dict(pieces[item["id"]])} for item in data["inventory"]
                          if item["id"] in pieces]
         opportunities.sort(key=lambda p: (p["crm"]["open_interest"], p["crm"]["responded"]), reverse=True)
+    if bridge:
+        return {"pipeline": pipeline, "linked_outcomes": opportunities,
+                "inventory_count": len(data["inventory"]) if data["inventory"] is not None else None,
+                "unavailable": [k for k, v in data.items() if v is None]}
     return {"generated_at": datetime.now(UTC).isoformat(),
             "unavailable": [k for k, v in data.items() if v is None],
             "buyer": {"pipeline": pipeline, "unverified_veterinary_candidates": data["apollo"]},
