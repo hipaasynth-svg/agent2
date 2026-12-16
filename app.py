@@ -1,16 +1,20 @@
 """Vercel FastAPI entrypoint. No paid work is performed at import or health check."""
 
 import argparse
+import asyncio
 import hmac
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import budget
+import reports
+import sales
 
 app = FastAPI(title="Agent 2", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -24,15 +28,17 @@ class ResearchRequest(BaseModel):
 @app.get("/")
 @app.get("/health")
 def health():
+    status = budget.health()
+    budget_ready = status["month_spent_usd"] is not None
     return {
         "service": "agent2",
         "status": "ok",
         "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
-        **budget.health(),
+        **status,
         "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
-        "persistent_storage": False,
+        "persistent_storage": bool(os.getenv("KV_REST_API_READ_ONLY_TOKEN") and budget_ready),
     }
 
 
@@ -51,6 +57,10 @@ async def research(request: ResearchRequest, authorization: str = Header(default
     from run_research import run
 
     try:
+        hit = reports.cached(request)
+        if hit:
+            hit["sales_context"] = await asyncio.to_thread(sales.summary, bridge=True)
+            return hit
         with TemporaryDirectory() as directory:
             state = Path(directory) / "state.json"
             output = Path(directory) / "report.json"
@@ -58,9 +68,29 @@ async def research(request: ResearchRequest, authorization: str = Header(default
                 marketplace=request.marketplace, niche=request.niche,
                 count=request.count, state=str(state), output=str(output),
             ))
-            return json.loads(output.read_text(encoding="utf-8"))
+            result = json.loads(output.read_text(encoding="utf-8"))
+            try:
+                reports.save(request, result)
+            except budget.BudgetUnavailable:
+                result["history_warning"] = "Report storage unavailable"
+            if os.getenv("KV_REST_API_READ_ONLY_TOKEN"):
+                result["sales_context"] = await asyncio.to_thread(sales.summary, bridge=True)
+            return result
     except budget.BudgetUnavailable:
         raise HTTPException(503, "Research budget unavailable") from None
     except Exception:
         # Provider errors may contain credentials or request metadata.
         raise HTTPException(502, "Research failed") from None
+
+
+@app.get("/intelligence")
+@app.get("/research/history")
+def intelligence(request: Request, authorization: str = Header(default="")):
+    token = os.getenv("AGENT2_API_TOKEN", "")
+    if not token or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(401, "Unauthorized")
+    try:
+        data = reports.history() if request.url.path.endswith("/history") else sales.summary()
+        return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+    except Exception:
+        raise HTTPException(503, "Data unavailable") from None

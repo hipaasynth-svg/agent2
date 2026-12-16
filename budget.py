@@ -1,6 +1,7 @@
 """Shared research ceiling. Amounts are integer micro-USD, including outstanding holds."""
 import os
 import re
+from contextvars import ContextVar
 from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -9,7 +10,8 @@ import requests
 
 MODEL = "claude-haiku-4-5-20251001"
 OUTPUT = 4096
-BOUND = 200_000 + 5 * OUTPUT
+USAGE = ContextVar("usage", default=None)
+BOUND = 250_000 + 5 * OUTPUT
 BRAVE = 5000
 RESERVE = """
 local n = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -109,11 +111,14 @@ def price(data):
     usage = data.get("usage")
     if data.get("model") != MODEL or not isinstance(usage, dict):
         return None
-    if usage.get("cache_creation_input_tokens") or usage.get("cache_read_input_tokens"):
+    write = usage.get("cache_creation_input_tokens", 0)
+    read = usage.get("cache_read_input_tokens", 0)
+    if any(type(v) is not int or v < 0 for v in (write, read)):
         return None
     i, o = usage.get("input_tokens"), usage.get("output_tokens")
-    if type(i) is int and type(o) is int and 0 < i <= 200_000 and 0 <= o <= OUTPUT:
-        return i + 5 * o
+    if (type(i) is int and type(o) is int and 0 <= i and
+            0 < i + write + read <= 200_000 and 0 <= o <= OUTPUT):
+        return i + 5 * o + (25 * write + 2 * read + 19) // 20
     return None
 
 
@@ -123,12 +128,24 @@ def predict(prompt, schema):
                "messages": [{"role": "user", "content": prompt}],
                "tools": [{"name": "assessment", "description": "Report findings", "input_schema": schema}],
                "tool_choice": {"type": "tool", "name": "assessment"}}
+    prefix, _, suffix = prompt.partition("\nEXCLUDE:")
+    if suffix and len(prefix) >= 12000:
+        payload["messages"][0]["content"] = [
+            {"type": "text", "text": prefix, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "EXCLUDE:" + suffix},
+        ]
     hold = reserve(BOUND)
     response = requests.post("https://api.anthropic.com/v1/messages", headers=headers,
                              json=payload, timeout=60, allow_redirects=False)
     response.raise_for_status()
     data = response.json()
-    settle(hold, price(data))
+    cost = price(data)
+    settle(hold, cost)
+    if USAGE.get() is not None:
+        usage = data.get("usage") or {}
+        keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        USAGE.get().append({"provider": MODEL, "microusd": cost or BOUND, "estimated": cost is None,
+                            "tokens": {k: usage.get(k) for k in keys}})
     for block in data["content"]:
         if block.get("type") == "tool_use" and block.get("name") == "assessment":
             return block["input"]
