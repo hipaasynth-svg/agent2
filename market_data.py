@@ -25,6 +25,8 @@ def search_signals(query: str, *, count: int = 8) -> list[dict]:
     )
     response.raise_for_status()
     budget.settle(hold, budget.BRAVE)
+    if budget.USAGE.get() is not None:
+        budget.USAGE.get().append({"provider": "brave", "microusd": budget.BRAVE})
     data = response.json()
     retrieved = datetime.now(UTC).isoformat()
     results = []
