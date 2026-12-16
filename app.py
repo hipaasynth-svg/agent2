@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+import budget
+
 app = FastAPI(title="Agent 2", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -26,6 +28,7 @@ def health():
         "service": "agent2",
         "status": "ok",
         "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
+        **budget.health(),
         "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
@@ -56,6 +59,8 @@ async def research(request: ResearchRequest, authorization: str = Header(default
                 count=request.count, state=str(state), output=str(output),
             ))
             return json.loads(output.read_text(encoding="utf-8"))
+    except budget.BudgetUnavailable:
+        raise HTTPException(503, "Research budget unavailable") from None
     except Exception:
         # Provider errors may contain credentials or request metadata.
         raise HTTPException(502, "Research failed") from None
