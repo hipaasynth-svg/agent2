@@ -35,3 +35,24 @@ def test_research_requires_credentials(monkeypatch):
     monkeypatch.delenv("BRAVE_SEARCH_API", raising=False)
     response = client.post("/research", json={}, headers={"Authorization": "Bearer test-token"})
     assert response.status_code == 503
+
+
+def test_snapshot_access(monkeypatch):
+    monkeypatch.setenv("AGENT2_API_TOKEN", "test-token")
+    monkeypatch.delenv("AGENT2_PRIVATE_SNAPSHOT_DIR", raising=False)
+    headers = {"Authorization": "Bearer test-token"}
+    assert client.get("/intelligence/buyer").status_code == 401
+    assert client.get("/intelligence/unknown", headers=headers).status_code == 404
+    data = client.get("/intelligence/buyer", headers=headers).json()
+    assert data["status"] == "unavailable"
+    assert data["research_cost_microusd"] == 0
+
+
+def test_unmetered_research_blocked(monkeypatch):
+    monkeypatch.setenv("AGENT2_API_TOKEN", "test-token")
+    monkeypatch.setenv("AGENT2_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "fake")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    response = client.post("/research", json={}, headers={"Authorization": "Bearer test-token"})
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Paid research unavailable"
