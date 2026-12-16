@@ -59,3 +59,15 @@ async def research(request: ResearchRequest, authorization: str = Header(default
     except Exception:
         # Provider errors may contain credentials or request metadata.
         raise HTTPException(502, "Research failed") from None
+
+
+@app.get("/intelligence/{workflow}")
+def intelligence(workflow: str, authorization: str = Header(default="")):
+    token = os.getenv("AGENT2_API_TOKEN", "")
+    if not token or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(401, "Unauthorized")
+    from intelligence import SOURCES, report
+
+    if workflow not in SOURCES:
+        raise HTTPException(404, "Unknown workflow")
+    return report(workflow, os.getenv("AGENT2_PRIVATE_SNAPSHOT_DIR"))
