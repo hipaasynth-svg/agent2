@@ -29,6 +29,9 @@ def atomic_write(path: Path, content: str) -> None:
 
 
 async def _run(args: argparse.Namespace) -> None:
+    from research_ledger import require_paid_backend
+
+    require_paid_backend()
     evidence = []
     for topic in ("listing prices original artwork", "buyer reviews complaints", "demand sold listings"):
         for item in search_signals(f"{args.marketplace} {args.niche} {topic}", count=5):
