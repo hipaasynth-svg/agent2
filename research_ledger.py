@@ -70,3 +70,8 @@ def reconcile(path, request_id, actual):
             raise ValueError("Unknown, over-bound or conflicting settlement")
         db.execute("UPDATE charges SET actual=? WHERE request_id=?", (actual, request_id))
         return summary(db, row[0])
+
+
+def require_paid_backend():
+    """No deployment currently has a verified shared ledger and bounded provider transport."""
+    raise PermissionError("Paid research requires a shared ledger and verified provider pricing")
