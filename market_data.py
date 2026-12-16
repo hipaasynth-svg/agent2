@@ -1,12 +1,14 @@
 """Bounded Brave Search evidence retrieval; search results are not sales data."""
 
 import hashlib
+import json
 import os
 from datetime import UTC, datetime
 
 import requests
 
 import budget
+import sales
 
 
 def search_signals(query: str, *, count: int = 8) -> list[dict]:
@@ -16,6 +18,15 @@ def search_signals(query: str, *, count: int = 8) -> list[dict]:
     query = query.strip()[:400]
     if not query:
         raise ValueError("Search query must not be empty")
+    cache_key = "agent2:brave:v1:" + hashlib.sha256(json.dumps([query, count, key]).encode()).hexdigest()
+    use_cache = bool(os.getenv("KV_REST_API_READ_ONLY_TOKEN"))
+    if use_cache:
+        try:
+            raw = sales.read("GET", cache_key)
+            if raw:
+                return json.loads(raw)
+        except Exception:
+            raise budget.BudgetUnavailable() from None
     hold = budget.reserve(budget.BRAVE)
     response = requests.get(
         "https://api.search.brave.com/res/v1/web/search",
@@ -43,4 +54,7 @@ def search_signals(query: str, *, count: int = 8) -> list[dict]:
             "kind": "web_search_result",
             "query": query,
         })
+    if results and use_cache:
+        script = "redis.call('SET', KEYS[1], ARGV[1], 'EX', 3600) return 1"
+        budget.command("EVAL", script, 1, cache_key, json.dumps(results))
     return results
