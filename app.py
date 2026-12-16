@@ -94,3 +94,19 @@ def intelligence(request: Request, authorization: str = Header(default="")):
         return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
     except Exception:
         raise HTTPException(503, "Data unavailable") from None
+
+
+@app.get("/research/audit/{run_id}")
+def research_audit(run_id: str, authorization: str = Header(default="")):
+    token = os.getenv("AGENT2_API_TOKEN", "")
+    if not token or not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(401, "Unauthorized")
+    from run_audit import retrieve
+
+    try:
+        record = retrieve(run_id)
+    except Exception:
+        raise HTTPException(503, "Audit storage unavailable") from None
+    if record is None:
+        raise HTTPException(404, "Audit not found")
+    return JSONResponse(record, headers={"Cache-Control": "private, no-store"})

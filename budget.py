@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from run_audit import capture
+
 MODEL = "claude-haiku-4-5-20251001"
 OUTPUT = 4096
 USAGE = ContextVar("usage", default=None)
@@ -122,7 +124,7 @@ def price(data):
     return None
 
 
-def predict(prompt, schema):
+def predict(prompt, schema, evidence_urls=()):
     headers = {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"}
     payload = {"model": MODEL, "max_tokens": OUTPUT,
                "messages": [{"role": "user", "content": prompt}],
@@ -135,18 +137,24 @@ def predict(prompt, schema):
             {"type": "text", "text": "EXCLUDE:" + suffix},
         ]
     hold = reserve(BOUND)
-    response = requests.post("https://api.anthropic.com/v1/messages", headers=headers,
-                             json=payload, timeout=60, allow_redirects=False)
-    response.raise_for_status()
-    data = response.json()
-    cost = price(data)
-    settle(hold, cost)
-    if USAGE.get() is not None:
-        usage = data.get("usage") or {}
-        keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        USAGE.get().append({"provider": MODEL, "microusd": cost or BOUND, "estimated": cost is None,
-                            "tokens": {k: usage.get(k) for k in keys}})
-    for block in data["content"]:
-        if block.get("type") == "tool_use" and block.get("name") == "assessment":
-            return block["input"]
-    raise ValueError("Missing assessment")
+    with capture("anthropic", model=MODEL, prompt=prompt, evidence_urls=list(evidence_urls),
+                 microusd=BOUND, estimated=True, usage={}, tool_use=[], stop_reason=None) as event:
+        response = requests.post("https://api.anthropic.com/v1/messages", headers=headers,
+                                 json=payload, timeout=60, allow_redirects=False)
+        response.raise_for_status()
+        data = response.json()
+        cost = price(data)
+        tools = [{k: block[k] for k in ("id", "type", "name", "input") if k in block}
+                 for block in data.get("content", []) if block.get("type") == "tool_use"]
+        event.update(model=data.get("model", MODEL), usage=data.get("usage"), tool_use=tools,
+                     stop_reason=data.get("stop_reason"), microusd=cost or BOUND, estimated=cost is None)
+        settle(hold, cost)
+        if USAGE.get() is not None:
+            usage = data.get("usage") or {}
+            keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            USAGE.get().append({"provider": MODEL, "microusd": cost or BOUND, "estimated": cost is None,
+                                "tokens": {k: usage.get(k) for k in keys}})
+        for block in data["content"]:
+            if block.get("type") == "tool_use" and block.get("name") == "assessment":
+                return block["input"]
+        raise ValueError("Missing assessment")
