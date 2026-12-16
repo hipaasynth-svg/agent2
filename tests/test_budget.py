@@ -137,3 +137,45 @@ def test_cli_exit(redis, monkeypatch, tmp_path):
         run_research.main()
     assert error.value.code == 1
     requests.get.assert_not_called()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_rejected_citation_audit(redis, monkeypatch, offline):
+    import run_research
+
+    monkeypatch.setattr(run_research, "upload_workdrive", lambda _: None)
+    search = Mock()
+    search.json.return_value = {"web": {"results": [{"url": "https://example.org/evidence"}]}}
+    monkeypatch.setattr(requests, "get", Mock(return_value=search))
+    original = requests.post
+    calls = []
+
+    def post(url, **kwargs):
+        if url == "https://redis.invalid":
+            if offline and "agent2:audit:recent" in kwargs["json"]:
+                raise requests.ConnectionError()
+            return original(url, **kwargs)
+        calls.append(url)
+        result = dict.fromkeys(("estimated_cost_range", "realistic_selling_price_range",
+                                "rough_margin_potential", "main_risks"), "unknown")
+        result.update(product_idea="print", category="art", demand_signals="unknown",
+                      data_sources=["https://example.org/invented"], competition_level="Low",
+                      recommendation="Watch", confidence=0.3)
+        response = Mock()
+        response.json.return_value = {
+            "model": budget.MODEL, "stop_reason": "tool_use",
+            "content": [{"type": "tool_use", "name": "assessment", "input": result}],
+        }
+        return response
+
+    monkeypatch.setattr(requests, "post", post)
+    budget.reserve(500000)
+    data = client.post("/research", json={}, headers=headers).json()
+    assert len(calls) == 1
+    assert data["audit_storage"] == ("unavailable" if offline else "saved")
+    assert data["recommendations"] == []
+    audit = data["audit"]
+    assert audit["model_calls"][0]["estimated"]
+    rejected = next(d for d in audit["decisions"] if d["reason"] == "citation_not_in_evidence")
+    assert rejected["skipped"] and rejected["rejected"] == ["https://example.org/invented"]
+    assert audit["decisions"][-1]["thresholds"] == ["50%", "75%"]
