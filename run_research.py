@@ -10,8 +10,8 @@ from pathlib import Path
 from nooa.errors import NemoOOAgentsError
 
 from ecommerce_product_research_agent import EcommerceProductResearchAgent
-from market_data import search_signals
 from evidence_quality import classify_evidence, evidence_summary
+from market_data import search_signals
 from run_audit import RunAudit, upload_workdrive
 
 
