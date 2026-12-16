@@ -25,7 +25,7 @@ def health():
     return {
         "service": "agent2",
         "status": "ok",
-        "research_enabled": os.getenv("AGENT2_RESEARCH_ENABLED") == "true",
+        "research_enabled": False,  # No approved shared billing backend yet.
         "search_configured": bool(os.getenv("BRAVE_SEARCH_API_KEY") or os.getenv("BRAVE_SEARCH_API")),
         "model_configured": bool(os.getenv("ANTHROPIC_API_KEY")),
         "auth_configured": bool(os.getenv("AGENT2_API_TOKEN")),
@@ -44,6 +44,12 @@ async def research(request: ResearchRequest, authorization: str = Header(default
         raise HTTPException(503, "Research credentials missing")
     if not os.getenv("ANTHROPIC_API_KEY"):
         raise HTTPException(503, "Research credentials missing")
+    from research_ledger import require_paid_backend
+
+    try:
+        require_paid_backend()
+    except PermissionError:
+        raise HTTPException(503, "Paid research unavailable") from None
     # Lazy import keeps health independent of the model provider.
     from run_research import run
 
